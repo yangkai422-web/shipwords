@@ -2,15 +2,16 @@ import { pageHead } from '@shipwords/core/seo';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { m } from '~/paraglide/messages.js';
 import { Faq, type FaqItem, faqJsonLd, GuidePage } from '~/site/guide';
-import { getAnchorProduct, getProduct, THREE_PACK_ID } from '~/site/packs';
+import { getAnchorProduct, getProduct, THREE_PACK_ID, TRIAL_PRODUCT_ID } from '~/site/packs';
 import { formatPrice, packName, perVideo } from '~/site/pricing';
 import site from '../../site.config';
 
 // Free and comparison page: targets "tiny desk ai free", "free online" and "best tiny desk ai generator".
-// States plainly that there is no free render; comparison data comes from the competitor research in the README. When prices change, update here and guides_free_checked.
+// Explains what free routes can do, highlights FaceRiff's free 5-second preview and first full video from $2.99, and compares paid generators.
 
 const PATH = '/tiny-desk-ai-free';
 const ANCHOR_PRICE = formatPrice(getAnchorProduct());
+const TRIAL_PRICE = formatPrice(getProduct(TRIAL_PRODUCT_ID));
 const MULTI_PACKS = [getProduct(THREE_PACK_ID), getProduct('video_10')];
 
 const freeOptions = () => [
@@ -33,8 +34,8 @@ const generators = () => [
     name: site.name,
     people: m.guides_free_gen_us_people(),
     quality: '720p',
-    price: ANCHOR_PRICE,
-    free: m.guides_free_gen_no(),
+    price: m.guides_free_gen_us_price({ trial: TRIAL_PRICE }),
+    free: m.guides_free_gen_us_free(),
     song: m.guides_free_gen_song_silent(),
   },
   {
@@ -90,13 +91,13 @@ const generators = () => [
 const faq = (): FaqItem[] => [
   {
     q: m.guides_free_faq1_q(),
-    a: m.guides_free_faq1_a({ site: site.name, price: ANCHOR_PRICE }),
+    a: m.guides_free_faq1_a({ site: site.name, trial: TRIAL_PRICE, price: ANCHOR_PRICE }),
   },
   { q: m.guides_free_faq2_q(), a: m.guides_free_faq2_a() },
-  { q: m.guides_free_faq3_q(), a: m.guides_free_faq3_a() },
+  { q: m.guides_free_faq3_q(), a: m.guides_free_faq3_a({ trial: TRIAL_PRICE, price: ANCHOR_PRICE }) },
   {
     q: m.guides_free_faq4_q(),
-    a: m.guides_free_faq4_a({ site: site.name, price: ANCHOR_PRICE }),
+    a: m.guides_free_faq4_a({ site: site.name, trial: TRIAL_PRICE, price: ANCHOR_PRICE }),
   },
   {
     q: m.guides_free_faq5_q(),
@@ -126,7 +127,7 @@ function FreePage() {
       path={PATH}
       title={m.guides_free_title()}
       updated={checked}
-      intro={<p>{m.guides_free_intro()}</p>}
+      intro={<p>{m.guides_free_intro({ site: site.name, trial: TRIAL_PRICE, price: ANCHOR_PRICE })}</p>}
     >
       <h2>{m.guides_free_options_heading()}</h2>
       <div className="table-wrap">
@@ -186,7 +187,7 @@ function FreePage() {
 
       <h2>{m.guides_free_cheaper_heading()}</h2>
       <ul>
-        <li>{m.guides_free_cheaper_people({ price: ANCHOR_PRICE })}</li>
+        <li>{m.guides_free_cheaper_people({ trial: TRIAL_PRICE, price: ANCHOR_PRICE })}</li>
         <li>{m.guides_free_cheaper_packs({ price: perVideo(getProduct(THREE_PACK_ID)) })}</li>
         <li>{m.guides_free_cheaper_not()}</li>
       </ul>

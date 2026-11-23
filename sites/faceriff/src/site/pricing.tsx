@@ -164,7 +164,7 @@ export function Plans({
     };
     if (source !== 'dialog') track('pay_panel_view', { source });
     if (session.data) start();
-    else openSignIn(start, 'checkout');
+    else openSignIn(start, 'checkout', normalized);
   }
 
   useEffect(() => {

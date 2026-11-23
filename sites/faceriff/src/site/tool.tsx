@@ -15,7 +15,7 @@ import { identify, track } from '~/lib/track';
 import { m } from '~/paraglide/messages.js';
 import { openAccount } from '~/site/account';
 import { assignOpenSeats, IMAGE_ACCEPT, isSupportedImage, prepareUploadImage } from '~/site/image';
-import { anchorProduct, shouldShowThreePackUpsell, threePack } from '~/site/packs';
+import { anchorProduct, shouldShowThreePackUpsell, threePack, trialProduct } from '~/site/packs';
 import { PhoneHandoff } from '~/site/phone-upload';
 import { formatPrice, openPricing, PricingLink, perVideo } from '~/site/pricing';
 import { decideRender, decideUnlock } from '~/site/render-flow';
@@ -31,7 +31,8 @@ const MODEL = models.find((model) => model.id === 'tiny-desk') ?? models[0];
 const PREVIEW_MODEL = models.find((model) => model.id === 'tiny-desk-preview');
 const SLOTS = MODEL.effect?.slots ?? [];
 const PRODUCT = anchorProduct ?? site.products.find((p) => p.id === 'video_1');
-const PRICE = PRODUCT ? formatPrice(PRODUCT) : '';
+const START_PRODUCT = trialProduct ?? PRODUCT;
+const PRICE = START_PRODUCT ? formatPrice(START_PRODUCT) : '';
 const THREE_PACK = threePack;
 const THREE_PACK_PRICE = THREE_PACK ? formatPrice(THREE_PACK) : '';
 const THREE_PACK_UNIT = THREE_PACK ? perVideo(THREE_PACK) : '';
@@ -481,7 +482,35 @@ export function TinyDeskTool({
       another: rendering,
       kind,
     });
-    if (kind === 'preview') showStarted(started.current);
+    if (kind === 'preview') {
+      // Preview renders inline on this page without a blocking email dialog.
+      requestAnimationFrame(() => {
+        document.getElementById('my-videos')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  }
+
+  async function continueUnlockSignedIn() {
+    setPreparing(true);
+    let available: number | null = null;
+    try {
+      const response = await fetch('/api/billing/me');
+      const data = response.ok ? ((await response.json()) as { balance?: { available?: number } }) : null;
+      available = data?.balance?.available ?? null;
+    } finally {
+      setPreparing(false);
+    }
+    const decision = decideUnlock({
+      signedIn: true,
+      accountLoading: false,
+      availableCredits: available,
+      costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
+    });
+    if (decision === 'open_pricing') {
+      openPricing('unlock');
+      return;
+    }
+    if (decision === 'start') await start('full');
   }
 
   async function unlockFull() {
@@ -492,20 +521,13 @@ export function TinyDeskTool({
       availableCredits: credits,
       costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
     });
+    if (decision === 'sign_in') {
+      openSignIn(() => void continueUnlockSignedIn(), 'unlock');
+      return;
+    }
     if (decision === 'wait_account') {
-      setPreparing(true);
-      try {
-        const response = await fetch('/api/billing/me');
-        const data = response.ok ? ((await response.json()) as { balance?: { available?: number } }) : null;
-        decision = decideUnlock({
-          signedIn: Boolean(session.data),
-          accountLoading: false,
-          availableCredits: data?.balance?.available ?? null,
-          costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
-        });
-      } finally {
-        setPreparing(false);
-      }
+      await continueUnlockSignedIn();
+      return;
     }
     if (decision === 'open_pricing') {
       openPricing('unlock');
@@ -938,7 +960,13 @@ function JobCard({
             {formatElapsed(elapsed)} · {percent}% · {remaining}
           </p>
           {overtime && <p className="muted">{m.common_job_overtime()}</p>}
-          <p className="muted">{email ? m.common_job_email({ email }) : m.common_job_email_generic()}</p>
+          <p className="muted">
+            {isPreview && !email
+              ? m.common_job_preview_inline()
+              : email
+                ? m.common_job_email({ email })
+                : m.common_job_email_generic()}
+          </p>
         </div>
       )}
       {job.outputs[0] && (

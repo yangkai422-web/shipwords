@@ -22,16 +22,16 @@ export function decideRender(input: {
   return 'start';
 }
 
-export type UnlockDecision = 'wait_account' | 'open_pricing' | 'start';
+export type UnlockDecision = 'sign_in' | 'wait_account' | 'open_pricing' | 'start';
 
-/** After a preview is ready: spend credits or open checkout (email is collected there). */
+/** After a preview is ready: require sign-in (email code / Google) first, then spend credits or open checkout. */
 export function decideUnlock(input: {
   signedIn: boolean;
   accountLoading: boolean;
   availableCredits: number | null;
   costCredits: number;
 }): UnlockDecision {
-  if (!input.signedIn) return 'open_pricing';
+  if (!input.signedIn) return 'sign_in';
   if (input.accountLoading && input.availableCredits == null) return 'wait_account';
   if (input.availableCredits == null) return 'start';
   if (input.availableCredits < input.costCredits) return 'open_pricing';

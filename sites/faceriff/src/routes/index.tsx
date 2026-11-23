@@ -2,11 +2,10 @@ import { pageHead } from '@shipwords/core/seo';
 import { useGeneration } from '@shipwords/jobs/react';
 import { createFileRoute, getRouteApi, Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { getGenerationCount } from '~/lib/generation-stats';
 import { track } from '~/lib/track';
 import { m } from '~/paraglide/messages.js';
 import { ClickToPlayClip } from '~/site/clip';
-import { getAnchorProduct } from '~/site/packs';
+import { getAnchorProduct, getProduct, listedProducts, TRIAL_PRODUCT_ID } from '~/site/packs';
 import { BeforeYouPay, formatPrice, Plans, packName } from '~/site/pricing';
 import { ReturnNotice, TinyDeskTool } from '~/site/tool';
 import site from '../../site.config';
@@ -18,6 +17,14 @@ import site from '../../site.config';
 
 const RESOLUTION = '720p';
 const BAND_PRICE = formatPrice(getAnchorProduct());
+const TRIAL_PRICE = formatPrice(getProduct(TRIAL_PRODUCT_ID));
+
+const HERO_PERKS = [
+  m.home_perk_format,
+  m.home_perk_audio,
+  m.home_perk_people,
+  m.home_perk_refund,
+];
 
 // The 4 original shots of the viral clip (shot-*.mp4 in public/media), cut at the original cut points. Swap in real FaceRiff outputs once they exist.
 const SHOTS = [
@@ -86,9 +93,14 @@ const FAQ: { q: () => string; a: () => string }[] = [
   {
     q: m.home_faq_cost_q,
     a: () =>
-      m.home_faq_cost_a({ plans: site.products.map((p) => `${packName(p)} ${formatPrice(p)}`).join(', ') }),
+      m.home_faq_cost_a({
+        trial: TRIAL_PRICE,
+        plans: listedProducts()
+          .map((p) => `${packName(p)} ${formatPrice(p)}`)
+          .join(', '),
+      }),
   },
-  { q: m.home_faq_free_q, a: m.home_faq_free_a },
+  { q: m.home_faq_free_q, a: () => m.home_faq_free_a({ trial: TRIAL_PRICE, price: BAND_PRICE }) },
   { q: m.home_faq_model_q, a: () => m.home_faq_model_a({ resolution: RESOLUTION }) },
   { q: m.home_faq_time_q, a: m.home_faq_time_a },
   { q: m.home_faq_format_q, a: () => m.home_faq_format_a({ resolution: RESOLUTION }) },
@@ -104,7 +116,6 @@ const FAQ: { q: () => string; a: () => string }[] = [
 ];
 
 export const Route = createFileRoute('/')({
-  loader: () => getGenerationCount(),
   head: () =>
     pageHead(site, {
       title: m.home_title(),
@@ -149,10 +160,6 @@ export const Route = createFileRoute('/')({
 
 // Real user quotes or social screenshots only. Leave empty until authentic material exists.
 const TESTIMONIALS: { quote: string; name: string; source?: string; image?: string }[] = [];
-
-function generatedLabel(count: number) {
-  return count === 1 ? m.home_generated_count_one() : m.home_generated_count({ count });
-}
 
 // Hero sample: side-by-side original viral clip (coaches) → finished real-person cut (Knicks).
 // The finished clip autoplays muted after first paint; its WebP poster is the LCP fallback.
@@ -245,7 +252,6 @@ const root = getRouteApi('__root__');
 
 function HomePage() {
   const config = root.useLoaderData();
-  const generatedCount = Route.useLoaderData();
   const generation = useGeneration({ recaptchaSiteKey: config.recaptchaSiteKey });
   const [heroView, setHeroView] = useState<HeroView>('compare');
   useEffect(() => {
@@ -260,7 +266,11 @@ function HomePage() {
           <h1>{m.home_hero_title()}</h1>
           <p className="hero-hook">{m.home_hero_hook()}</p>
           <p className="lead">{m.home_hero_lead()}</p>
-          <p className="social-count mono">{generatedLabel(generatedCount)}</p>
+          <ul className="hero-perks mono">
+            {HERO_PERKS.map((perk) => (
+              <li key={perk.name}>{perk()}</li>
+            ))}
+          </ul>
           <p className="muted mono">{m.common_guide_updated({ date: m.home_updated_date() })}</p>
         </div>
         <HeroClip view={heroView} onPick={setHeroView} />
@@ -271,7 +281,6 @@ function HomePage() {
 
       {TESTIMONIALS.length > 0 && (
         <section className="band social-proof" id="proof">
-          <p className="social-count mono">{generatedLabel(generatedCount)}</p>
           <ul className="testimonials">
             {TESTIMONIALS.map((item) => (
               <li key={`${item.name}-${item.quote.slice(0, 24)}`}>

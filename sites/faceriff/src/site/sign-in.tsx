@@ -9,10 +9,12 @@ import { m } from '~/paraglide/messages.js';
 
 const OPEN_EVENT = 'faceriff:sign-in';
 let pending: (() => void) | null = null;
+let prefillEmail = '';
 
 /** source goes into the sign_in_open event to show which step sign-in blocked. */
-export function openSignIn(then?: () => void, source = 'nav') {
+export function openSignIn(then?: () => void, source = 'nav', initialEmail = '') {
   pending = then ?? null;
+  prefillEmail = initialEmail.trim();
   track('sign_in_open', { source });
   track('signin_open', { source });
   window.dispatchEvent(new Event(OPEN_EVENT));
@@ -85,9 +87,11 @@ function loadGsi(): Promise<Gsi> {
 export function SignInDialog() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const [initialEmail, setInitialEmail] = useState('');
 
   useEffect(() => {
     const onOpen = () => {
+      setInitialEmail(prefillEmail);
       setOpen(true);
       dialog.current?.showModal();
     };
@@ -102,6 +106,7 @@ export function SignInDialog() {
   function done() {
     const then = pending;
     pending = null;
+    prefillEmail = '';
     close();
     then?.();
   }
@@ -122,16 +127,16 @@ export function SignInDialog() {
       </button>
       <h2 id="sign-in-title">{m.common_sign_in_dialog_title()}</h2>
       <p className="muted sign-in-note">{m.common_sign_in_dialog_note()}</p>
-      {open && <SignInPanel onDone={done} />}
+      {open && <SignInPanel onDone={done} initialEmail={initialEmail} />}
     </dialog>
   );
 }
 
-export function SignInPanel({ onDone }: { onDone: () => void }) {
+export function SignInPanel({ onDone, initialEmail = '' }: { onDone: () => void; initialEmail?: string }) {
   const config = root.useLoaderData();
   const auth = authClient(config.googleClientId);
   const google = useRef<HTMLDivElement>(null);
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [busy, setBusy] = useState(false);

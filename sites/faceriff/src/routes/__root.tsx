@@ -10,7 +10,7 @@ import { AccountDialog, AccountLink } from '~/site/account';
 import { GUIDES } from '~/site/guide';
 import { SUPPORT_EMAIL } from '~/site/legal';
 import { PricingDialog, PricingLink } from '~/site/pricing';
-import { openSignIn, promptGoogleOneTap, SignInDialog } from '~/site/sign-in';
+import { openSignIn, SignInDialog } from '~/site/sign-in';
 import appCss from '~/site/styles.css?url';
 import site from '../../site.config';
 
@@ -112,12 +112,6 @@ function Layout() {
   useEffect(() => {
     captureAttribution();
   }, []);
-
-  useEffect(() => {
-    // Show Google One Tap when signed out; skip it when Google is not configured.
-    if (session.isPending || session.data || !config.googleClientId) return;
-    promptGoogleOneTap(config.googleClientId);
-  }, [session.isPending, session.data, config.googleClientId]);
 
   return (
     <div className="page">

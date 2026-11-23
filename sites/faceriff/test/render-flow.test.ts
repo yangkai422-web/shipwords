@@ -34,9 +34,9 @@ describe('decideUnlock', () => {
     costCredits: 10,
   };
 
-  it('opens packs when the visitor is signed out or does not have enough credits', () => {
+  it('asks signed-out visitors to sign in when unlocking, and opens packs when credits are low', () => {
+    expect(decideUnlock({ ...unlock, signedIn: false, availableCredits: 0 })).toBe('sign_in');
     expect(decideUnlock({ ...unlock, availableCredits: 9 })).toBe('open_pricing');
-    expect(decideUnlock({ ...unlock, signedIn: false, availableCredits: 0 })).toBe('open_pricing');
   });
 
   it('spends a credit after the preview when the balance is enough', () => {
