@@ -18,7 +18,7 @@ import { assignOpenSeats, IMAGE_ACCEPT, isSupportedImage, prepareUploadImage } f
 import { anchorProduct, shouldShowThreePackUpsell, threePack, trialProduct } from '~/site/packs';
 import { PhoneHandoff } from '~/site/phone-upload';
 import { formatPrice, openPricing, PricingLink, perVideo } from '~/site/pricing';
-import { decideRender, decideUnlock } from '~/site/render-flow';
+import { classifyJobFailure, decideRender, decideUnlock } from '~/site/render-flow';
 import { openSignIn } from '~/site/sign-in';
 import site from '../../site.config';
 import models from '../../site.models';
@@ -859,6 +859,9 @@ function GenerationError({ code, message }: { code: string | undefined; message:
       </p>
     );
   }
+  if (code === 'service_busy') {
+    return <p className="notice">{m.common_tool_service_busy()}</p>;
+  }
   return <p className="error">{message}</p>;
 }
 
@@ -1030,11 +1033,33 @@ function JobCard({
         </p>
       )}
       {job.status === 'needs_review' && <p className="notice job-review-text">{m.common_job_review()}</p>}
-      {job.status === 'failed' && (
-        <p className="error job-failed-text">
-          {isPreview ? m.common_job_failed_preview() : m.common_job_failed()}
-        </p>
-      )}
+      {job.status === 'failed' && (() => {
+        const kind = classifyJobFailure(job.error?.code);
+        const text =
+          kind === 'photo_rejected'
+            ? isPreview
+              ? m.common_job_failed_photo_preview()
+              : m.common_job_failed_photo()
+            : kind === 'busy'
+              ? isPreview
+                ? m.common_job_failed_busy_preview()
+                : m.common_job_failed_busy()
+              : kind === 'timeout'
+                ? isPreview
+                  ? m.common_job_failed_timeout_preview()
+                  : m.common_job_failed_timeout()
+                : isPreview
+                  ? m.common_job_failed_preview()
+                  : m.common_job_failed();
+        return (
+          <div className="job-failed-body">
+            <p className="error job-failed-text">{text}</p>
+            <a className="button" href="#make">
+              {kind === 'photo_rejected' ? m.common_job_failed_action_photo() : m.common_job_failed_action_retry()}
+            </a>
+          </div>
+        );
+      })()}
       {job.status === 'canceled' && <p className="muted">{m.common_job_canceled()}</p>}
     </article>
   );

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import site from '../site.config';
 import models from '../site.models';
-import { decideRender, decideUnlock } from '../src/site/render-flow';
+import { classifyJobFailure, decideRender, decideUnlock } from '../src/site/render-flow';
+import { BALANCE_GUARD_MAX_AGE, isBalanceInsufficient } from '../src/lib/yir-balance';
 import { assignOpenSeats, isHeic, isSupportedImage } from '../src/site/image';
 
 const base = {
@@ -80,5 +81,30 @@ describe('image helpers', () => {
       { slotId: 'keys', file: 'c' },
     ]);
     expect(assignOpenSeats(['lead'], [])).toEqual([]);
+  });
+});
+
+describe('classifyJobFailure', () => {
+  it('maps error codes to actionable user categories', () => {
+    expect(classifyJobFailure('YIR_INPUT_REJECTED')).toBe('photo_rejected');
+    expect(classifyJobFailure('duplicate_reference')).toBe('photo_rejected');
+    expect(classifyJobFailure('swap_not_applied')).toBe('photo_rejected');
+    expect(classifyJobFailure('service_busy')).toBe('busy');
+    expect(classifyJobFailure('YIR_INSUFFICIENT_BALANCE')).toBe('busy');
+    expect(classifyJobFailure('timeout')).toBe('timeout');
+    expect(classifyJobFailure('stale')).toBe('timeout');
+    expect(classifyJobFailure('something_else')).toBe('generic');
+    expect(classifyJobFailure(null)).toBe('generic');
+  });
+});
+
+describe('isBalanceInsufficient', () => {
+  const now = 1_800_000_000_000;
+  it('blocks only when a fresh snapshot is below the model cost', () => {
+    expect(isBalanceInsufficient(0.5, 1.0, now - 60_000, now)).toBe(true);
+    expect(isBalanceInsufficient(1.0, 1.0, now - 60_000, now)).toBe(false);
+    expect(isBalanceInsufficient(5.0, 3.4, now - 60_000, now)).toBe(false);
+    expect(isBalanceInsufficient(0.5, 1.0, now - BALANCE_GUARD_MAX_AGE - 1, now)).toBe(false);
+    expect(isBalanceInsufficient(null, 1.0, now - 60_000, now)).toBe(false);
   });
 });

@@ -97,3 +97,40 @@ export async function loadYirBalance(
     low: available != null && available < warnBelow,
   };
 }
+
+/** Pre-submit balance guard ignores snapshots older than 2 hours (fail-open if cron stalled). */
+export const BALANCE_GUARD_MAX_AGE = 2 * 3600_000;
+
+export function isBalanceInsufficient(
+  availableUsd: number | null,
+  requiredUsd: number,
+  fetchedAt: number | null,
+  now = Date.now(),
+): boolean {
+  if (availableUsd == null || fetchedAt == null) return false;
+  if (!Number.isFinite(availableUsd) || !Number.isFinite(requiredUsd) || requiredUsd <= 0) return false;
+  if (now - fetchedAt > BALANCE_GUARD_MAX_AGE) return false;
+  return availableUsd < requiredUsd;
+}
+
+export async function checkYirBalanceForModel(
+  env: { DB: D1Database; UPSTREAM_MOCK?: string },
+  requiredUsd: number,
+  now = Date.now(),
+): Promise<{ ok: true } | { ok: false; available: number; required: number }> {
+  if (env.UPSTREAM_MOCK === '1' || env.UPSTREAM_MOCK === 'true') return { ok: true };
+  try {
+    const snap = await env.DB.prepare(
+      'SELECT fetched_at, available FROM yir_balance_snapshots ORDER BY fetched_at DESC LIMIT 1',
+    ).first<{ fetched_at: number; available: string }>();
+    if (!snap) return { ok: true };
+    const available = Number(snap.available);
+    const fetchedAt = Number(snap.fetched_at);
+    if (isBalanceInsufficient(available, requiredUsd, fetchedAt, now)) {
+      return { ok: false, available, required: requiredUsd };
+    }
+  } catch {
+    // Fail open if D1 snapshot read errors; never block valid orders on a missing table.
+  }
+  return { ok: true };
+}

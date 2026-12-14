@@ -37,3 +37,36 @@ export function decideUnlock(input: {
   if (input.availableCredits < input.costCredits) return 'open_pricing';
   return 'start';
 }
+
+export type FailureKind = 'photo_rejected' | 'busy' | 'timeout' | 'generic';
+
+const PHOTO_REJECTED_CODES = new Set([
+  'YIR_INPUT_REJECTED',
+  'content_rejected',
+  'safety_blocked',
+  'nsfw',
+  'duplicate_reference',
+  'invalid_slots',
+  'swap_not_applied',
+  'swap_not_applied_v2',
+  'review_swap_fail',
+]);
+
+const BUSY_CODES = new Set([
+  'service_busy',
+  'upstream_busy',
+  'YIR_RATE_LIMITED',
+  'YIR_INSUFFICIENT_BALANCE',
+  'dispatch_failed',
+]);
+
+const TIMEOUT_CODES = new Set(['timeout', 'stale']);
+
+/** Map an upstream/worker error code to a user-actionable failure category. */
+export function classifyJobFailure(code?: string | null): FailureKind {
+  if (!code) return 'generic';
+  if (PHOTO_REJECTED_CODES.has(code)) return 'photo_rejected';
+  if (BUSY_CODES.has(code)) return 'busy';
+  if (TIMEOUT_CODES.has(code)) return 'timeout';
+  return 'generic';
+}
