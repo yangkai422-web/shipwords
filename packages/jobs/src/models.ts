@@ -414,6 +414,26 @@ export function effectParts(
   }
   const imageUrl = (slotId: string) => (prepared.has(slotId) ? `${PREP_REF}${slotId}` : filled.get(slotId)!);
   const mediaUrl = (ref: string) => (/^https:\/\//.test(ref) ? ref : assetUrl(ref));
+  // Yir rejects duplicate URLs in input.references; share one @imageN placeholder when multiple slots use the same photo.
+  const uniqueImageRefs = (slotIds: readonly string[]) => {
+    const urls: string[] = [];
+    const indexByUrl = new Map<string, number>();
+    const placeholders: Record<string, string> = {};
+    for (const slotId of slotIds) {
+      const url = imageUrl(slotId);
+      let idx = indexByUrl.get(url);
+      if (idx === undefined) {
+        idx = urls.length + 1;
+        indexByUrl.set(url, idx);
+        urls.push(url);
+      }
+      placeholders[slotId] = `@image${idx}`;
+    }
+    return {
+      placeholders,
+      references: urls.map((url) => ({ url, role: 'reference_image' })),
+    };
+  };
   if (effect.preview) {
     const filledIds = effect.slots.map((slot) => slot.id).filter((id) => filled.has(id));
     const window = pickPreviewWindow(effect.preview, filledIds);
@@ -421,13 +441,14 @@ export function effectParts(
     if (!window || !template) return null;
     const used = window.seats.filter((slotId) => filled.has(slotId));
     if (used.length === 0) return null;
+    const images = uniqueImageRefs(used);
     parts.push({
       id: window.id,
       upstreamModel: model.upstreamModel,
-      prompt: template.prompt(Object.fromEntries(used.map((slotId, i) => [slotId, `@image${i + 1}`]))),
+      prompt: template.prompt(images.placeholders),
       references: [
         { url: mediaUrl(referenceVideoOf(template, used)), role: 'reference_video' },
-        ...used.map((slotId) => ({ url: imageUrl(slotId), role: 'reference_image' })),
+        ...images.references,
       ],
       parameters: {
         duration: Math.ceil(window.duration),
@@ -453,13 +474,14 @@ export function effectParts(
     const used = segment.slots.filter((slotId) => filled.has(slotId));
     if (used.length === 0) continue;
     rendered++;
+    const images = uniqueImageRefs(used);
     parts.push({
       id: segment.id,
       upstreamModel: model.upstreamModel,
-      prompt: segment.prompt(Object.fromEntries(used.map((slotId, i) => [slotId, `@image${i + 1}`]))),
+      prompt: segment.prompt(images.placeholders),
       references: [
         { url: mediaUrl(referenceVideoOf(segment, used)), role: 'reference_video' },
-        ...used.map((slotId) => ({ url: imageUrl(slotId), role: 'reference_image' })),
+        ...images.references,
         ...(segment.referenceAudio
           ? [{ url: mediaUrl(segment.referenceAudio), role: 'reference_audio' }]
           : []),

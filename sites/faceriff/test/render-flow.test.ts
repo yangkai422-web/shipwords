@@ -52,8 +52,11 @@ describe('decideUnlock', () => {
 });
 
 describe('guest preview model', () => {
-  it('allows guests to run only the free preview, with a non-zero guest quota', () => {
-    expect(models.find((model) => model.id === 'tiny-desk-preview')?.guest).toBe(true);
+  it('allows guests to run only the free preview, with a non-zero guest quota and valid Kling 4.0 resolution', () => {
+    const preview = models.find((model) => model.id === 'tiny-desk-preview');
+    expect(preview?.guest).toBe(true);
+    expect(preview?.effect?.preview?.resolution).toBe('720p');
+    expect(preview?.effect?.segments[0]?.parameters?.resolution).toBe('720p');
     expect(models.find((model) => model.id === 'tiny-desk')?.guest).toBe(false);
     expect(site.guest.dailyPerDevice).toBeGreaterThan(0);
     expect(site.guest.dailyPerIp).toBeGreaterThan(0);

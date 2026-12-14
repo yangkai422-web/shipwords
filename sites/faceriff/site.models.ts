@@ -154,7 +154,8 @@ export default defineModels([
             referenceVideo: CLIP,
             slots: ['lead', 'sax', 'keys', 'backLeft', 'backRight'],
             prompt: previewPrompt,
-            parameters: { duration: 5, resolution: '480p', aspect_ratio: 'auto' },
+            // klingai/kling-4.0 only accepts 720p/1080p/4K upstream; compose downscales the preview to 480p with watermark.
+            parameters: { duration: 5, resolution: '720p', aspect_ratio: 'auto' },
             maxCost: '1.00',
             target: 5,
             base: CLIP,
@@ -171,7 +172,7 @@ export default defineModels([
         },
         preview: {
           duration: 5,
-          resolution: '480p',
+          resolution: '720p',
           width: 480,
           height: 854,
           fps: 24,
