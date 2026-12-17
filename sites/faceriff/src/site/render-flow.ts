@@ -10,6 +10,116 @@ export type RenderDecision =
   | 'confirm_another'
   | 'start';
 
+/** Knicks photos are display samples. Unreplaced samples keep the original performer. */
+export function omitDisplayOnlyPhotos(photos: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(photos).filter(([, photo]) => !photo.startsWith('/media/knicks/')));
+}
+
+export const UPLOAD_PATH_RE = /^\/files\/uploads\/[a-z0-9_]+\.(png|jpg|webp)$/;
+/** Uploaded references are deleted after 2 days; treat older snapshots as expired. */
+export const SNAPSHOT_MAX_AGE_MS = 48 * 3600_000;
+const MAX_STORED_SNAPSHOTS = 20;
+
+export interface PreviewSnapshot {
+  jobId: string;
+  modelId: string;
+  slots: Record<string, string>;
+  createdAt: number;
+}
+
+export function isValidUploadPath(path: unknown): path is string {
+  return typeof path === 'string' && UPLOAD_PATH_RE.test(path);
+}
+
+/** Keep only valid seat keys with valid /files/uploads/ paths; returns a fresh object or null if empty. */
+export function sanitizeSnapshotSlots(
+  slots: unknown,
+  validSlots: readonly string[],
+): Record<string, string> | null {
+  if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return null;
+  const allowed = new Set(validSlots);
+  const clean: Record<string, string> = {};
+  for (const [seat, path] of Object.entries(slots as Record<string, unknown>)) {
+    if (!allowed.has(seat) || !isValidUploadPath(path)) return null;
+    clean[seat] = path;
+  }
+  return Object.keys(clean).length > 0 ? clean : null;
+}
+
+export function parsePreviewSnapshots(
+  raw: string | null,
+  validSlots: readonly string[],
+  now = Date.now(),
+): Record<string, PreviewSnapshot> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const valid: PreviewSnapshot[] = [];
+    for (const [key, item] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const jobId = typeof rec.jobId === 'string' && rec.jobId === key && rec.jobId.length > 0 ? rec.jobId : null;
+      const modelId = typeof rec.modelId === 'string' && rec.modelId.length > 0 ? rec.modelId : null;
+      const createdAt = typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : null;
+      if (!jobId || !modelId || createdAt == null) continue;
+      if (now - createdAt > SNAPSHOT_MAX_AGE_MS) continue;
+      const slots = sanitizeSnapshotSlots(rec.slots, validSlots);
+      if (!slots) continue;
+      valid.push({ jobId, modelId, slots, createdAt });
+    }
+    valid.sort((a, b) => b.createdAt - a.createdAt);
+    return Object.fromEntries(valid.slice(0, MAX_STORED_SNAPSHOTS).map((s) => [s.jobId, s]));
+  } catch {
+    return {};
+  }
+}
+
+export function savePreviewSnapshot(
+  current: Readonly<Record<string, PreviewSnapshot>>,
+  snapshot: PreviewSnapshot,
+  validSlots: readonly string[],
+  now = Date.now(),
+): Record<string, PreviewSnapshot> {
+  const slots = sanitizeSnapshotSlots(snapshot.slots, validSlots);
+  if (!slots || !snapshot.jobId) return { ...current };
+  const merged: Record<string, PreviewSnapshot> = {
+    ...current,
+    [snapshot.jobId]: { ...snapshot, slots },
+  };
+  return parsePreviewSnapshots(JSON.stringify(merged), validSlots, now);
+}
+
+export function getPreviewSnapshot(
+  current: Readonly<Record<string, PreviewSnapshot>>,
+  jobId: string | null | undefined,
+  validSlots: readonly string[],
+  now = Date.now(),
+): PreviewSnapshot | null {
+  if (!jobId) return null;
+  const found = current[jobId];
+  if (!found || now - found.createdAt > SNAPSHOT_MAX_AGE_MS) return null;
+  const slots = sanitizeSnapshotSlots(found.slots, validSlots);
+  if (!slots) return null;
+  return { ...found, slots };
+}
+
+export function parsePendingUnlockJobId(
+  raw: string | null,
+  snapshots: Readonly<Record<string, PreviewSnapshot>>,
+  validSlots: readonly string[],
+  now = Date.now(),
+): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const jobId = typeof parsed === 'string' ? parsed : null;
+    return getPreviewSnapshot(snapshots, jobId, validSlots, now) ? jobId : null;
+  } catch {
+    return null;
+  }
+}
+
 export function decideRender(input: {
   ownPhotoCount: number;
   consent: boolean;

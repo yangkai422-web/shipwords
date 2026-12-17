@@ -168,7 +168,17 @@ export function Plans({
   }
 
   useEffect(() => {
-    if (error) track('checkout_failed', { error: error.slice(0, 100) });
+    if (!error) return;
+    const reason = /401|sign.?in|auth/i.test(error)
+      ? 'auth_required'
+      : /trial|limit|already/i.test(error)
+        ? 'trial_limit'
+        : /email/i.test(error)
+          ? 'invalid_email'
+          : /network|fetch|timeout/i.test(error)
+            ? 'network'
+            : 'checkout_error';
+    track('checkout_failed', { reason });
   }, [error]);
 
   return (

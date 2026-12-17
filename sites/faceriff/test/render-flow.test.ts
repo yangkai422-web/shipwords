@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import site from '../site.config';
 import models from '../site.models';
-import { classifyJobFailure, decideRender, decideUnlock } from '../src/site/render-flow';
+import {
+  classifyJobFailure,
+  decideRender,
+  decideUnlock,
+  getPreviewSnapshot,
+  omitDisplayOnlyPhotos,
+  parsePendingUnlockJobId,
+  parsePreviewSnapshots,
+  savePreviewSnapshot,
+  SNAPSHOT_MAX_AGE_MS,
+} from '../src/site/render-flow';
 import { BALANCE_GUARD_MAX_AGE, isBalanceInsufficient } from '../src/lib/yir-balance';
 import { assignOpenSeats, isHeic, isSupportedImage } from '../src/site/image';
 
@@ -11,6 +21,78 @@ const base = {
   rendering: false,
   confirmAnother: false,
 };
+
+describe('omitDisplayOnlyPhotos', () => {
+  it('keeps uploads and selected cats while omitting display samples without mutating input', () => {
+    const photos = {
+      lead: '/files/uploads/up_abc.jpg',
+      sax: '/media/knicks/sax-face.jpg',
+      keys: '/media/cats/keys-face.jpg',
+    };
+    expect(omitDisplayOnlyPhotos(photos)).toEqual({ lead: photos.lead, keys: photos.keys });
+    expect(photos.sax).toBe('/media/knicks/sax-face.jpg');
+  });
+
+  it('returns an empty object when all seats are empty or display-only samples', () => {
+    expect(omitDisplayOnlyPhotos({})).toEqual({});
+    expect(
+      omitDisplayOnlyPhotos({
+        lead: '/media/knicks/lead-face.jpg',
+        sax: '/media/knicks/sax-face.jpg',
+      }),
+    ).toEqual({});
+  });
+
+  it('preserves multiple own photos and cat presets across tab switches', () => {
+    const photos = {
+      lead: '/files/uploads/up_1.jpg',
+      sax: '/files/uploads/up_2.png',
+      keys: '/media/cats/keys-face.jpg',
+      backLeft: '/media/knicks/back-left-face.jpg',
+    };
+    expect(omitDisplayOnlyPhotos(photos)).toEqual({
+      lead: '/files/uploads/up_1.jpg',
+      sax: '/files/uploads/up_2.png',
+      keys: '/media/cats/keys-face.jpg',
+    });
+  });
+});
+
+describe('preview unlock snapshot binding', () => {
+  const validSlots = ['lead', 'sax', 'keys', 'backLeft', 'backRight'];
+  const now = 1_800_000_000_000;
+
+  it('binds each preview job independently and never overwrites older snapshots', () => {
+    let map = savePreviewSnapshot(
+      {},
+      { jobId: 'job_a', modelId: 'tiny-desk-preview', slots: { lead: '/files/uploads/up_a.jpg' }, createdAt: now - 10_000 },
+      validSlots,
+      now,
+    );
+    map = savePreviewSnapshot(
+      map,
+      { jobId: 'job_b', modelId: 'tiny-desk-preview', slots: { sax: '/files/uploads/up_b.jpg' }, createdAt: now - 5_000 },
+      validSlots,
+      now,
+    );
+    expect(getPreviewSnapshot(map, 'job_a', validSlots, now)?.slots).toEqual({ lead: '/files/uploads/up_a.jpg' });
+    expect(getPreviewSnapshot(map, 'job_b', validSlots, now)?.slots).toEqual({ sax: '/files/uploads/up_b.jpg' });
+    expect(getPreviewSnapshot(map, 'job_missing', validSlots, now)).toBeNull();
+  });
+
+  it('rejects invalid paths, unknown seats, and expired snapshots on restore', () => {
+    const raw = JSON.stringify({
+      job_valid: { jobId: 'job_valid', modelId: 'tiny-desk-preview', slots: { lead: '/files/uploads/up_ok.jpg' }, createdAt: now - 1000 },
+      job_knicks: { jobId: 'job_knicks', modelId: 'tiny-desk-preview', slots: { lead: '/media/knicks/lead-face.jpg' }, createdAt: now - 1000 },
+      job_badseat: { jobId: 'job_badseat', modelId: 'tiny-desk-preview', slots: { drummer: '/files/uploads/up_ok.jpg' }, createdAt: now - 1000 },
+      job_expired: { jobId: 'job_expired', modelId: 'tiny-desk-preview', slots: { lead: '/files/uploads/up_old.jpg' }, createdAt: now - SNAPSHOT_MAX_AGE_MS - 1 },
+    });
+    const parsed = parsePreviewSnapshots(raw, validSlots, now);
+    expect(Object.keys(parsed)).toEqual(['job_valid']);
+    expect(parsePendingUnlockJobId(JSON.stringify('job_valid'), parsed, validSlots, now)).toBe('job_valid');
+    expect(parsePendingUnlockJobId(JSON.stringify('job_expired'), parsed, validSlots, now)).toBeNull();
+  });
+});
 
 describe('decideRender', () => {
   it('blocks a preview when no photo of yours is on the stage', () => {

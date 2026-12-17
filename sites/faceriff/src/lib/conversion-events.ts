@@ -1,13 +1,34 @@
-import { shanghaiDay } from './admin-data';
-import { CONVERSION_EVENTS, type ConversionEventName, isConversionEvent } from './conversion-event-names';
+import { DAY, shanghaiDay } from './admin-data';
+import {
+  CONVERSION_EVENTS,
+  type ConversionEventName,
+  isConversionEvent,
+  SERVER_ONLY_EVENTS,
+} from './conversion-event-names';
 
-export { CONVERSION_EVENTS, isConversionEvent, type ConversionEventName };
+export { CONVERSION_EVENTS, isConversionEvent, SERVER_ONLY_EVENTS, type ConversionEventName };
 
 const MAX_BODY = 2048;
 const MAX_PROPS = 8;
 const MAX_KEY = 40;
 const MAX_VALUE = 120;
 const KEY = /^[a-zA-Z_][a-zA-Z0-9_]{0,39}$/;
+const BLOCKED_PROP_KEYS = new Set([
+  'email',
+  'photo',
+  'photos',
+  'url',
+  'upload',
+  'uploads',
+  'slots',
+  'token',
+  'secret',
+  'cookie',
+  'credential',
+  'password',
+  'authorization',
+]);
+const SENSITIVE_VALUE_RE = /\/files\/uploads\/|[^\s@]+@[^\s@]+\.[^\s@]+/i;
 
 export type EventProps = Record<string, string | number | boolean>;
 
@@ -17,9 +38,11 @@ export function sanitizeProps(input: unknown): EventProps {
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     if (Object.keys(out).length >= MAX_PROPS) break;
     if (key.length > MAX_KEY || !KEY.test(key)) continue;
+    if (BLOCKED_PROP_KEYS.has(key.toLowerCase())) continue;
     if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
       out[key] = value;
     } else if (typeof value === 'string') {
+      if (SENSITIVE_VALUE_RE.test(value)) continue;
       out[key] = value.slice(0, MAX_VALUE);
     }
   }
@@ -110,6 +133,7 @@ export async function handleTrackRequest(
     const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     const name = typeof body.name === 'string' ? body.name : '';
     if (!isConversionEvent(name)) return json({ error: 'unknown_event' }, 400);
+    if (SERVER_ONLY_EVENTS.has(name)) return json({ error: 'server_only_event' }, 403);
     const dedupeKey = typeof body.dedupe_key === 'string' ? body.dedupe_key : undefined;
     await recordConversionEvent(env.DB, { name, props: sanitizeProps(body.props), dedupeKey });
     return json(null, 204);
@@ -120,21 +144,30 @@ export async function handleTrackRequest(
 
 export interface ConversionSnapshot {
   day: string;
-  counts: { name: string; n: number }[];
+  counts: { name: string; n: number; n7d: number }[];
   recent: { name: string; props: string; createdAt: number }[];
 }
 
 export async function loadConversionEvents(db: D1Database, now = Date.now()): Promise<ConversionSnapshot> {
   const day = shanghaiDay(now);
-  const [counts, recent] = await db.batch<Record<string, unknown>>([
+  const start7d = shanghaiDay(now - 6 * DAY);
+  const [counts, counts7d, recent] = await db.batch<Record<string, unknown>>([
     db.prepare('SELECT name,count(*) n FROM conversion_events WHERE day=? GROUP BY name ORDER BY name').bind(day),
+    db
+      .prepare('SELECT name,count(*) n FROM conversion_events WHERE day>=? AND day<=? GROUP BY name ORDER BY name')
+      .bind(start7d, day),
     db
       .prepare('SELECT name,props,created_at createdAt FROM conversion_events ORDER BY created_at DESC LIMIT 20'),
   ]);
   const byName = new Map((counts?.results ?? []).map((r) => [String(r.name), Number(r.n)]));
+  const byName7d = new Map((counts7d?.results ?? []).map((r) => [String(r.name), Number(r.n)]));
   return {
     day,
-    counts: CONVERSION_EVENTS.map((name) => ({ name, n: byName.get(name) ?? 0 })),
+    counts: CONVERSION_EVENTS.map((name) => ({
+      name,
+      n: byName.get(name) ?? 0,
+      n7d: byName7d.get(name) ?? 0,
+    })),
     recent: (recent?.results ?? []).map((r) => ({
       name: String(r.name),
       props: String(r.props ?? '{}'),
@@ -153,9 +186,15 @@ const LABELS: Record<ConversionEventName, string> = {
   home_view: '首页加载',
   upload_photo: '选中照片',
   render_click: '点击渲染',
+  preview_submit: '预览提交',
+  preview_succeeded: '预览成功（页内观察）',
+  preview_play: '预览首次播放',
+  unlock_click: '点击解锁',
   signin_open: '打开登录',
   pay_panel_view: '看到付款',
-  pay_success: '支付成功',
+  checkout_start: '发起支付',
+  checkout_failed: '支付失败',
+  pay_success: '支付成功（服务端确认）',
   gen_fail: '生成失败',
   manual_review_submit: '提交审核',
 };
@@ -172,7 +211,10 @@ export function renderConversionEvents(s: ConversionSnapshot): string {
       hour12: false,
     }).format(n);
   const countRows = s.counts
-    .map((c) => `<tr><td>${esc(LABELS[c.name as ConversionEventName] ?? c.name)}</td><td>${c.n}</td></tr>`)
+    .map(
+      (c) =>
+        `<tr><td>${esc(LABELS[c.name as ConversionEventName] ?? c.name)}</td><td>${c.n}</td><td>${c.n7d}</td></tr>`,
+    )
     .join('');
   const recentRows = s.recent.length
     ? s.recent
@@ -182,9 +224,9 @@ export function renderConversionEvents(s: ConversionSnapshot): string {
         )
         .join('')
     : '<tr><td colspan="3">暂无事件</td></tr>';
-  return `<details class="sec"><summary>转化事件（今日 ${esc(s.day)} / 最近 20 条）</summary>
-  <p class="muted">第一方记录；若尚未配置 GA4 或 Umami，仍可在此查看这 8 个漏斗事件。手动刷新页面会更新。不计入访客 UV 或实时在线。</p>
-  <div class="grid3"><div><h3>今日次数</h3><div class="scroll"><table><thead><tr><th>事件</th><th>次数</th></tr></thead><tbody>${countRows}</tbody></table></div></div>
+  return `<details class="sec"><summary>转化事件（今日 ${esc(s.day)} / 近 7 天 / 最近 20 条）</summary>
+  <p class="muted">第一方事件记录（不含照片、上传路径、邮箱或支付凭据）。统计口径为事件次数，不等于独立用户数，不直接换算用户转化率。支付成功仅由服务端落账确认并按订单去重；预览成功与首次播放按任务 ID 去重。不计入访客 UV 或实时在线。</p>
+  <div class="grid3"><div><h3>漏斗阶段次数</h3><div class="scroll"><table><thead><tr><th>阶段</th><th>今日</th><th>近 7 天</th></tr></thead><tbody>${countRows}</tbody></table></div></div>
   <div style="grid-column:span 2"><h3>最近 20 条</h3><div class="scroll"><table><thead><tr><th>时间</th><th>事件</th><th>属性</th></tr></thead><tbody>${recentRows}</tbody></table></div></div></div>
   </details>`;
 }

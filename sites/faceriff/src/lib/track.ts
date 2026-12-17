@@ -1,11 +1,10 @@
 // Custom events. Existing Rybbit names are unchanged so current funnels keep working.
-// The 8 conversion events (home_view, upload_photo, render_click, signin_open,
-// pay_panel_view, pay_success, gen_fail, manual_review_submit) also go to gtag,
-// Umami (when present) and a first-party /api/track log the admin can read.
+// Allowlisted conversion events also go to gtag, Umami (when present) and a first-party
+// /api/track log the admin can read (pay_success stays server-only).
 // The Rybbit script loads with defer, so events before load are queued and sent after;
 // local dev never loads it, so Rybbit events stay queued. First-party POSTs still run.
 
-import { isConversionEvent } from './conversion-event-names';
+import { isConversionEvent, SERVER_ONLY_EVENTS } from './conversion-event-names';
 
 type Props = Record<string, string | number | boolean>;
 type Rybbit = { event(name: string, props?: Props): void; identify?(userId: string): void };
@@ -46,9 +45,11 @@ function later(send: () => void) {
   }, 500);
 }
 
-function persistFirstParty(name: string, props?: Props) {
-  if (!isConversionEvent(name) || typeof window === 'undefined') return;
-  const body = JSON.stringify({ name, props: props ?? {} });
+function persistFirstParty(name: string, props?: Props, dedupeKey?: string) {
+  if (!isConversionEvent(name) || SERVER_ONLY_EVENTS.has(name) || typeof window === 'undefined') return;
+  const payload: { name: string; props: Props; dedupe_key?: string } = { name, props: props ?? {} };
+  if (dedupeKey) payload.dedupe_key = dedupeKey;
+  const body = JSON.stringify(payload);
   try {
     if (navigator.sendBeacon?.('/api/track', new Blob([body], { type: 'application/json' }))) return;
   } catch {
@@ -63,13 +64,13 @@ function persistFirstParty(name: string, props?: Props) {
   }).catch(() => undefined);
 }
 
-export function track(name: string, props?: Props) {
+export function track(name: string, props?: Props, dedupeKey?: string) {
   if (typeof window === 'undefined') return;
   const w = client()!;
   w.gtag?.('event', name, props);
   w.umami?.track(name, props);
   later(() => rybbit()?.event(name, props));
-  persistFirstParty(name, props);
+  persistFirstParty(name, props, dedupeKey);
 }
 
 let identified: string | null = null;

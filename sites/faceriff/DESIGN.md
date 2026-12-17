@@ -16,7 +16,7 @@ FaceRiff is a meme video generator: each meme is a fixed template where visitors
 
 - **Seat-picker stage**: three-frame collage (`public/media/stage*.jpg`) with dashed coral ring slots per performer (coordinates in `SEATS` in `tool.tsx`); live mono status line `swapped 2/5 · $9.88`; presets above, consent box and price below.
 - **Shot strip**: four small vertical clips with timestamp, shot name and seat.
-- **Generating / result**: three plain status steps with a time estimate (no fake percentages); two downloads (with song, muted).
+- **Generating / result**: three plain status steps with an explicitly labeled time estimate (~3 min for 5s previews, ~6–8 min for full renders; queue may add time); completed preview cards use a larger 9:16 uncropped player (`minmax(14rem, 18.5rem)` on desktop, centered full-width up to `24rem` on mobile, `object-fit: contain`) paired directly with pricing, sign-in purpose, and the job-bound unlock CTA; full renders show two downloads (with song, muted).
 - **Pricing**: three cards, featured one outlined in coral with an Archivo Black tag.
 - **Content pages**: light paper cards, ink text, grotesque headings, mono tables.
 

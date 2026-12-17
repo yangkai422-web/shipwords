@@ -18,7 +18,17 @@ import { assignOpenSeats, IMAGE_ACCEPT, isSupportedImage, prepareUploadImage } f
 import { anchorProduct, shouldShowThreePackUpsell, threePack, trialProduct } from '~/site/packs';
 import { PhoneHandoff } from '~/site/phone-upload';
 import { formatPrice, openPricing, PricingLink, perVideo } from '~/site/pricing';
-import { classifyJobFailure, decideRender, decideUnlock } from '~/site/render-flow';
+import {
+  classifyJobFailure,
+  decideRender,
+  decideUnlock,
+  getPreviewSnapshot,
+  omitDisplayOnlyPhotos,
+  parsePendingUnlockJobId,
+  parsePreviewSnapshots,
+  type PreviewSnapshot,
+  savePreviewSnapshot,
+} from '~/site/render-flow';
 import { openSignIn } from '~/site/sign-in';
 import site from '../../site.config';
 import models from '../../site.models';
@@ -30,7 +40,9 @@ import models from '../../site.models';
 const MODEL = models.find((model) => model.id === 'tiny-desk') ?? models[0];
 const PREVIEW_MODEL = models.find((model) => model.id === 'tiny-desk-preview');
 const SLOTS = MODEL.effect?.slots ?? [];
+const SLOT_IDS = SLOTS.map((slot) => slot.id);
 const PRODUCT = anchorProduct ?? site.products.find((p) => p.id === 'video_1');
+const REGULAR_PRICE = PRODUCT ? formatPrice(PRODUCT) : '';
 const START_PRODUCT = trialProduct ?? PRODUCT;
 const PRICE = START_PRODUCT ? formatPrice(START_PRODUCT) : '';
 const THREE_PACK = threePack;
@@ -120,6 +132,14 @@ const root = getRouteApi('__root__');
 const PHOTOS_KEY = 'faceriff:photos';
 const CONSENT_KEY = 'faceriff:consent';
 const DISMISSED_KEY = 'faceriff:dismissed-jobs';
+const PREVIEW_SNAPSHOTS_KEY = 'faceriff:preview-snapshots';
+const PENDING_UNLOCK_KEY = 'faceriff:pending-unlock';
+
+function clearStored(key: string) {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {}
+}
 
 function store(key: string, value: unknown) {
   try {
@@ -171,10 +191,18 @@ export function TinyDeskTool({
   // Each dog uploads once per page; later orders reuse its path.
   const dogUploads = useRef(new Map<string, string>());
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [highlight, setHighlight] = useState<string[]>([]);
   const [needConsent, setNeedConsent] = useState(false);
   const [resumed, setResumed] = useState(false);
+  const [previewSnapshots, setPreviewSnapshots] = useState<Record<string, PreviewSnapshot>>({});
+  const previewSnapshotsRef = useRef<Record<string, PreviewSnapshot>>({});
+  previewSnapshotsRef.current = previewSnapshots;
+  const [pendingUnlockId, setPendingUnlockId] = useState<string | null>(null);
+  const [unlockingJobId, setUnlockingJobId] = useState<string | null>(null);
+  const unlockInFlightRef = useRef(false);
+  const playedPreviewsRef = useRef(new Set<string>());
   // Generating again while a job runs needs a confirm: output takes minutes, and a user who thinks nothing happened would spend another video's credits.
   const [confirmAnother, setConfirmAnother] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
@@ -212,12 +240,24 @@ export function TinyDeskTool({
     const saved = load<Record<string, string>>(PHOTOS_KEY);
     if (saved) setPhotos(saved);
     if (load<boolean>(CONSENT_KEY)) setConsent(true);
+    let restoredSnapshots: Record<string, PreviewSnapshot> = {};
+    try {
+      restoredSnapshots = parsePreviewSnapshots(sessionStorage.getItem(PREVIEW_SNAPSHOTS_KEY), SLOT_IDS);
+      setPreviewSnapshots(restoredSnapshots);
+      previewSnapshotsRef.current = restoredSnapshots;
+      const pendingId = parsePendingUnlockJobId(
+        sessionStorage.getItem(PENDING_UNLOCK_KEY),
+        restoredSnapshots,
+        SLOT_IDS,
+      );
+      if (pendingId) setPendingUnlockId(pendingId);
+    } catch {}
     // Back from checkout (RESUME_PATH in pricing.tsx): show a notice, then drop resume from the URL so a reload does not repeat it.
     const url = new URL(window.location.href);
     // ?started opens the "generation started" dialog directly, to check it without placing an order.
     if (url.searchParams.has('started')) showStarted(started.current);
     if (url.searchParams.has('resume')) {
-      setResumed(Boolean(saved && Object.keys(saved).length));
+      setResumed(Boolean((saved && Object.keys(saved).length) || Object.keys(restoredSnapshots).length));
       url.searchParams.delete('resume');
       window.history.replaceState(window.history.state, '', url);
     }
@@ -236,19 +276,29 @@ export function TinyDeskTool({
       statuses.current.set(job.id, job.status);
       if (before !== 'queued' && before !== 'submitted') continue;
       const seconds = job.finishedAt ? Math.round((job.finishedAt - job.createdAt) / 1000) : 0;
-      if (job.status === 'succeeded') track('video_ready', { seconds });
-      else if (job.status === 'failed' || job.status === 'canceled') {
+      if (job.status === 'succeeded') {
+        track('video_ready', { seconds });
+        if (PREVIEW_MODEL && job.modelId === PREVIEW_MODEL.id) {
+          track('preview_succeeded', { model: job.modelId, seconds }, `preview_ok:${job.id}`);
+        }
+      } else if (job.status === 'failed' || job.status === 'canceled') {
         track('video_failed', { status: job.status });
-        track('gen_fail', { reason: job.status, job: job.id });
+        track('gen_fail', {
+          model: job.modelId,
+          stage: PREVIEW_MODEL && job.modelId === PREVIEW_MODEL.id ? 'preview' : 'full',
+          reason: classifyJobFailure(job.error?.code),
+          code: job.error?.code ?? job.status,
+          seconds,
+        });
       }
     }
   }, [jobs]);
 
   useEffect(() => {
     if (error) {
-      const reason = error.code ?? 'unknown';
-      track('generate_failed', { code: reason });
-      track('gen_fail', { reason });
+      const code = error.code ?? 'unknown';
+      track('generate_failed', { code });
+      track('gen_fail', { stage: 'submit', reason: classifyJobFailure(code), code });
     }
   }, [error]);
 
@@ -448,8 +498,8 @@ export function TinyDeskTool({
 
   /** Replaces slots that are still cat presets with upload paths (half-body); knicks/empty presets stay out of the order. Returns null on upload failure. */
   async function uploadDogs(current: Record<string, string>): Promise<Record<string, string> | null> {
-    const slots = { ...current };
-    for (const [slotId, photo] of Object.entries(current)) {
+    const slots = omitDisplayOnlyPhotos(current);
+    for (const [slotId, photo] of Object.entries(slots)) {
       if (!isCat(photo) && !isDog(photo)) continue;
       let path = dogUploads.current.get(photo);
       if (!path) {
@@ -467,30 +517,85 @@ export function TinyDeskTool({
     return slots;
   }
 
-  async function start(kind: 'preview' | 'full') {
-    const modelId = kind === 'preview' ? (PREVIEW_MODEL?.id ?? MODEL.id) : MODEL.id;
-    setUploadError(null);
-    setPreparing(true);
-    const slots = await uploadDogs(photosRef.current);
-    setPreparing(false);
-    if (!slots) return;
-    const job = await generate({ modelId, slots });
-    if (!job) return;
-    track('generate_started', {
-      faces: own.length,
-      dogs: filled.length - own.length,
-      another: rendering,
-      kind,
-    });
-    if (kind === 'preview') {
-      // Preview renders inline on this page without a blocking email dialog.
-      requestAnimationFrame(() => {
-        document.getElementById('my-videos')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      });
-    }
+  function persistSnapshot(snapshot: PreviewSnapshot) {
+    const next = savePreviewSnapshot(previewSnapshotsRef.current, snapshot, SLOT_IDS);
+    previewSnapshotsRef.current = next;
+    setPreviewSnapshots(next);
+    store(PREVIEW_SNAPSHOTS_KEY, next);
   }
 
-  async function continueUnlockSignedIn() {
+  function rememberPendingUnlock(jobId: string | null) {
+    setPendingUnlockId(jobId);
+    if (jobId) store(PENDING_UNLOCK_KEY, jobId);
+    else clearStored(PENDING_UNLOCK_KEY);
+  }
+
+  function recordPreviewPlay(job: PublicJob) {
+    if (!PREVIEW_MODEL || job.modelId !== PREVIEW_MODEL.id) return;
+    if (playedPreviewsRef.current.has(job.id)) return;
+    playedPreviewsRef.current.add(job.id);
+    track('preview_play', { model: job.modelId }, `play:${job.id}`);
+  }
+
+  async function startPreview() {
+    const modelId = PREVIEW_MODEL?.id ?? MODEL.id;
+    // Freeze stage photos before async uploads so mid-upload stage edits never alter this submission.
+    const frozenPhotos = { ...photosRef.current };
+    const ownCount = SLOTS.filter((slot) => frozenPhotos[slot.id] && !isOpen(frozenPhotos[slot.id])).length;
+    const presetCount = SLOTS.filter((slot) => frozenPhotos[slot.id] && isCat(frozenPhotos[slot.id])).length;
+    setUploadError(null);
+    setUnlockError(null);
+    setPreparing(true);
+    const slots = await uploadDogs(frozenPhotos);
+    setPreparing(false);
+    if (!slots) return;
+    if (Object.keys(slots).length === 0) {
+      setUploadError(m.common_tool_need_photo());
+      return;
+    }
+    const job = await generate({ modelId, slots });
+    if (!job) return;
+    persistSnapshot({ jobId: job.id, modelId: job.modelId, slots, createdAt: job.createdAt });
+    track('generate_started', {
+      faces: ownCount,
+      dogs: presetCount,
+      another: rendering,
+      kind: 'preview',
+    });
+    track('preview_submit', { model: job.modelId, faces: ownCount }, `preview_sub:${job.id}`);
+    // Preview renders inline on this page without a blocking email dialog.
+    requestAnimationFrame(() => {
+      document.getElementById('my-videos')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
+  async function startFullFromSnapshot(snapshot: PreviewSnapshot) {
+    setUploadError(null);
+    setUnlockError(null);
+    const job = await generate({ modelId: MODEL.id, slots: snapshot.slots });
+    if (!job) return;
+    rememberPendingUnlock(null);
+    track('generate_started', {
+      faces: Object.keys(snapshot.slots).length,
+      dogs: 0,
+      another: rendering,
+      kind: 'full',
+    });
+    requestAnimationFrame(() => {
+      document.getElementById('my-videos')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
+  async function continueUnlockSignedIn(previewJobId: string) {
+    const snapshot = getPreviewSnapshot(previewSnapshotsRef.current, previewJobId, SLOT_IDS);
+    if (!snapshot) {
+      rememberPendingUnlock(null);
+      setUnlockError(m.common_job_unlock_snapshot_missing());
+      return;
+    }
+    if (unlockInFlightRef.current) return;
+    unlockInFlightRef.current = true;
+    setUnlockingJobId(previewJobId);
     setPreparing(true);
     let available: number | null = null;
     try {
@@ -500,33 +605,49 @@ export function TinyDeskTool({
     } finally {
       setPreparing(false);
     }
-    const decision = decideUnlock({
-      signedIn: true,
-      accountLoading: false,
-      availableCredits: available,
-      costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
-    });
-    if (decision === 'open_pricing') {
-      openPricing('unlock');
-      return;
+    try {
+      const decision = decideUnlock({
+        signedIn: true,
+        accountLoading: false,
+        availableCredits: available,
+        costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
+      });
+      if (decision === 'open_pricing') {
+        openPricing('unlock');
+        return;
+      }
+      if (decision === 'start') await startFullFromSnapshot(snapshot);
+    } finally {
+      unlockInFlightRef.current = false;
+      setUnlockingJobId(null);
     }
-    if (decision === 'start') await start('full');
   }
 
-  async function unlockFull() {
+  async function unlockFull(previewJobId: string) {
+    if (unlockInFlightRef.current || submitting || preparing) return;
+    setUnlockError(null);
+    const snapshot = getPreviewSnapshot(previewSnapshotsRef.current, previewJobId, SLOT_IDS);
+    if (!snapshot) {
+      // Never silently fall back to the current stage when a preview's original snapshot is missing.
+      rememberPendingUnlock(null);
+      setUnlockError(m.common_job_unlock_snapshot_missing());
+      return;
+    }
+    rememberPendingUnlock(previewJobId);
+    track('unlock_click', { model: MODEL.id });
     const credits = account.data ? account.data.balance.available : null;
-    let decision = decideUnlock({
+    const decision = decideUnlock({
       signedIn: Boolean(session.data),
       accountLoading: account.loading,
       availableCredits: credits,
       costCredits: typeof MODEL.credits === 'number' ? MODEL.credits : 10,
     });
     if (decision === 'sign_in') {
-      openSignIn(() => void continueUnlockSignedIn(), 'unlock');
+      openSignIn(() => void continueUnlockSignedIn(previewJobId), 'unlock');
       return;
     }
     if (decision === 'wait_account') {
-      await continueUnlockSignedIn();
+      await continueUnlockSignedIn(previewJobId);
       return;
     }
     if (decision === 'open_pricing') {
@@ -534,7 +655,14 @@ export function TinyDeskTool({
       return;
     }
     if (decision !== 'start') return;
-    await start('full');
+    unlockInFlightRef.current = true;
+    setUnlockingJobId(previewJobId);
+    try {
+      await startFullFromSnapshot(snapshot);
+    } finally {
+      unlockInFlightRef.current = false;
+      setUnlockingJobId(null);
+    }
   }
 
   async function onSubmit(event: FormEvent) {
@@ -567,7 +695,7 @@ export function TinyDeskTool({
     setConfirmAnother(false);
     if (decision !== 'start') return;
     click('none');
-    await start('preview');
+    await startPreview();
   }
 
   return (
@@ -726,11 +854,29 @@ export function TinyDeskTool({
         </button>
       </div>
       <p className="tool-hint mono">{m.common_tool_hint({ price: PRICE })}</p>
-      {resumed && !error && jobs.length === 0 && <p className="notice">{m.common_tool_resumed()}</p>}
+      {resumed && pendingUnlockId && getPreviewSnapshot(previewSnapshots, pendingUnlockId, SLOT_IDS) && (
+        <div className="job-resume-banner">
+          <p>{m.common_tool_resume_unlock()}</p>
+          <button
+            type="button"
+            className="button primary"
+            disabled={submitting || preparing || unlockingJobId !== null}
+            onClick={() => void unlockFull(pendingUnlockId)}
+          >
+            {unlockingJobId === pendingUnlockId
+              ? m.common_job_unlocking()
+              : m.common_tool_resume_unlock_cta()}
+          </button>
+        </div>
+      )}
+      {resumed && !pendingUnlockId && !error && jobs.length === 0 && (
+        <p className="notice">{m.common_tool_resumed()}</p>
+      )}
       {confirmAnother && <p className="notice">{m.common_tool_confirm_another()}</p>}
       {own.length === 0 && <p className="notice">{m.common_tool_need_photo()}</p>}
       {uploadError && <p className="error">{uploadError}</p>}
-      {error && <GenerationError code={error.code} message={error.message} />}
+      {unlockError && <p className="error">{unlockError}</p>}
+      {error && <GenerationError code={error.code} message={error.message} details={error.details} />}
       {visibleJobs.length > 0 && (
         <div className="results" id="my-videos">
           {visibleJobs.slice(0, SHOWN).map((job) => (
@@ -744,8 +890,9 @@ export function TinyDeskTool({
                 (account.data?.balance.available ?? 0) >=
                 (typeof MODEL.credits === 'number' ? MODEL.credits : 10)
               }
-              unlocking={submitting || preparing}
-              onUnlock={() => void unlockFull()}
+              unlocking={unlockingJobId === job.id}
+              onPlay={() => recordPreviewPlay(job)}
+              onUnlock={() => void unlockFull(job.id)}
               onDismiss={
                 job.status === 'failed' || job.status === 'canceled' || job.status === 'succeeded'
                   ? () => dismissJob(job.id)
@@ -839,14 +986,24 @@ export function ReturnNotice({ jobs }: { jobs: PublicJob[] }) {
   );
 }
 
-function GenerationError({ code, message }: { code: string | undefined; message: string }) {
+function GenerationError({
+  code,
+  message,
+  details,
+}: {
+  code: string | undefined;
+  message: string;
+  details?: Record<string, unknown>;
+}) {
   if (code === 'login_required') {
+    const quotaHit = details?.reason === 'quota';
     return (
       <p className="notice">
+        {quotaHit && <>{m.common_tool_guest_quota_before({ limit: String(site.guest.dailyPerDevice) })} </>}
         <button type="button" className="link-button" onClick={() => openSignIn(undefined, 'login_required')}>
           {m.common_tool_sign_in()}
         </button>{' '}
-        {m.common_tool_sign_in_after()}
+        {quotaHit ? m.common_tool_guest_quota_after() : m.common_tool_sign_in_after()}
       </p>
     );
   }
@@ -872,18 +1029,16 @@ const VERSIONS = ['song', 'silent'];
 
 const STAGES = [
   { after: 0, text: m.common_job_stage_setup },
-  { after: 120, text: m.common_job_stage_swap },
-  { after: 360, text: m.common_job_stage_mix },
+  { after: 60, text: m.common_job_stage_swap },
+  { after: 150, text: m.common_job_stage_mix },
 ];
-// Only say it is slower than usual one minute past the 10-minute estimate.
-const OVERTIME_AFTER = 660;
-/** Expected total render time in seconds. Tune from the runner's timing logs. */
-const EXPECTED_SECONDS = 420;
+const EXPECTED_PREVIEW_SECONDS = 180;
+const EXPECTED_FULL_SECONDS = 420;
 
-/** Estimated percent: linear to 90% at EXPECTED_SECONDS, then eases toward 95% and holds. */
-function estimatedProgress(elapsed: number) {
-  if (elapsed < EXPECTED_SECONDS) return (90 * elapsed) / EXPECTED_SECONDS;
-  return 95 - 5 * Math.exp(-(elapsed - EXPECTED_SECONDS) / 120);
+/** Estimated percent: linear to 90% at expectedSeconds, then eases toward 95% and holds. */
+function estimatedProgress(elapsed: number, expectedSeconds: number) {
+  if (elapsed < expectedSeconds) return (90 * elapsed) / expectedSeconds;
+  return 95 - 5 * Math.exp(-(elapsed - expectedSeconds) / 120);
 }
 
 function formatElapsed(seconds: number) {
@@ -898,6 +1053,7 @@ function JobCard({
   isPreview,
   canUnlockWithCredits,
   unlocking,
+  onPlay,
   onUnlock,
   onDismiss,
 }: {
@@ -907,6 +1063,7 @@ function JobCard({
   isPreview?: boolean;
   canUnlockWithCredits?: boolean;
   unlocking?: boolean;
+  onPlay?: () => void;
   onUnlock?: () => void;
   onDismiss?: () => void;
 }) {
@@ -917,13 +1074,15 @@ function JobCard({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [active]);
+  const expectedSeconds = isPreview ? EXPECTED_PREVIEW_SECONDS : EXPECTED_FULL_SECONDS;
+  const overtimeAfter = isPreview ? 300 : 660;
   const elapsed = Math.max(0, (now - job.createdAt) / 1000);
   const stage = STAGES.filter((s) => elapsed >= s.after).at(-1)!;
-  const overtime = elapsed >= OVERTIME_AFTER;
-  const percent = Math.round(estimatedProgress(elapsed));
-  const minutesLeft = Math.max(1, Math.ceil((EXPECTED_SECONDS - elapsed) / 60));
+  const overtime = elapsed >= overtimeAfter;
+  const percent = Math.round(estimatedProgress(elapsed, expectedSeconds));
+  const minutesLeft = Math.max(1, Math.ceil((expectedSeconds - elapsed) / 60));
   const remaining =
-    elapsed < EXPECTED_SECONDS ? m.common_job_left({ minutes: String(minutesLeft) }) : m.common_job_almost();
+    elapsed < expectedSeconds ? m.common_job_left({ minutes: String(minutesLeft) }) : m.common_job_almost();
 
   return (
     <article
@@ -960,7 +1119,10 @@ function JobCard({
             <span className="job-progress-bar" style={{ width: `${percent}%` }} suppressHydrationWarning />
           </div>
           <p className="mono" suppressHydrationWarning>
-            {formatElapsed(elapsed)} · {percent}% · {remaining}
+            {formatElapsed(elapsed)} · ~{percent}% · {remaining}
+          </p>
+          <p className="muted">
+            {isPreview ? m.common_job_estimate_preview() : m.common_job_estimate_full()}
           </p>
           {overtime && <p className="muted">{m.common_job_overtime()}</p>}
           <p className="muted">
@@ -975,7 +1137,7 @@ function JobCard({
       {job.outputs[0] && (
         <>
           {/* biome-ignore lint/a11y/useMediaCaption: generated videos have no caption track. */}
-          <video src={job.outputs[0].url} controls playsInline />
+          <video src={job.outputs[0].url} controls playsInline onPlay={onPlay} />
           <div className="job-body">
             {isPreview ? (
               <>
@@ -994,6 +1156,9 @@ function JobCard({
                         : m.common_job_unlock({ price })}
                   </button>
                 )}
+                <p className="job-unlock-steps">
+                  {m.common_job_unlock_steps({ price, regular: REGULAR_PRICE })}
+                </p>
               </>
             ) : (
               <>

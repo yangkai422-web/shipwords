@@ -2184,13 +2184,17 @@ button.primary:active:not(:disabled), .button.primary:active { box-shadow: 0 2px
 }
 
 /* Results panel: one full-width row per video; failed jobs are a compact notice */
-.tool .results { grid-template-columns: 1fr; gap: 0.75rem; }
-.tool .job-done { display: grid; grid-template-columns: minmax(8.5rem, 11rem) 1fr; gap: 1rem; align-items: start; padding: 0.9rem; border-radius: 1.1rem; }
-.tool .job-done video { margin: 0; aspect-ratio: 9 / 16; object-fit: cover; }
+.tool .results { grid-template-columns: 1fr; gap: 0.9rem; }
+.tool .job-done { display: grid; grid-template-columns: minmax(14rem, 18.5rem) 1fr; gap: 1.15rem; align-items: start; padding: 1rem; border-radius: 1.1rem; }
+.tool .job-done video { width: 100%; margin: 0; aspect-ratio: 9 / 16; object-fit: contain; background: #070b17; border-radius: 0.85rem; }
 .tool .job-body { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
 .tool .job-downloads { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .tool .job-downloads .button { flex: 1 1 10rem; justify-content: center; text-align: center; }
 .tool .job-unlock { width: 100%; justify-content: center; text-align: center; }
+.tool .job-unlock-steps { margin: 0; font-size: 0.84rem; line-height: 1.5; color: var(--color-muted); }
+.tool .job-failed-body { display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; flex: 1; }
+.tool .job-resume-banner { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; margin: 0.75rem 0 0; padding: 0.85rem 1rem; border-radius: 0.9rem; border: 1px solid rgb(255 77 109 / 0.5); background: rgb(255 77 109 / 0.1); }
+.tool .job-resume-banner p { margin: 0; flex: 1 1 14rem; }
 
 .tool .job-tip { margin: 0; line-height: 1.45; }
 .tool .job-upsell {
@@ -2258,9 +2262,9 @@ button.primary:active:not(:disabled), .button.primary:active { box-shadow: 0 2px
   }
   .tool .job-done video {
     width: 100%;
-    max-width: none;
-    max-height: 70vh;
-    margin-inline: 0;
+    max-width: 24rem;
+    max-height: 75vh;
+    margin-inline: auto;
     border-radius: 0.85rem;
   }
   .tool .job-downloads {
